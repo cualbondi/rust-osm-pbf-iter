@@ -1,5 +1,5 @@
 use protobuf_iter::*;
-use std::str::from_utf8_unchecked;
+use std::str::from_utf8;
 
 use super::dense_nodes::DenseNodesParser;
 use super::node::Node;
@@ -40,8 +40,9 @@ impl<'a> PrimitiveBlock<'a> {
             match m.tag {
                 1 => result.stringtable = parse_stringtable(*m.value),
                 17 => result.granularity = Into::<u32>::into(m.value),
-                19 => result.lat_offset = Into::<i64>::into(m.value),
-                20 => result.lon_offset = Into::<i64>::into(m.value),
+                // int64, not the zigzag sint64 that `i64::from` decodes
+                19 => result.lat_offset = Into::<u64>::into(m.value) as i64,
+                20 => result.lon_offset = Into::<u64>::into(m.value) as i64,
                 18 => result.date_granularity = Into::<u64>::into(m.value),
                 _ => (),
             }
@@ -53,16 +54,16 @@ impl<'a> PrimitiveBlock<'a> {
     }
 
     pub fn convert_lat(&self, lat: i64) -> f64 {
-        NANO * (self.lat_offset + self.granularity as i64 * lat) as f64
+        NANO * (self.lat_offset as f64 + self.granularity as f64 * lat as f64)
     }
 
     pub fn convert_lon(&self, lon: i64) -> f64 {
-        NANO * (self.lon_offset + self.granularity as i64 * lon) as f64
+        NANO * (self.lon_offset as f64 + self.granularity as f64 * lon as f64)
     }
 
     // should return timestamp in milliseconds since 1970
     pub fn convert_date(&self, date: u64) -> u64 {
-        self.date_granularity * date
+        self.date_granularity.wrapping_mul(date)
     }
 
     // TODO: just Iterator
@@ -76,10 +77,11 @@ impl<'a> PrimitiveBlock<'a> {
     }
 }
 
+/// A string that is not UTF-8 is replaced by an empty one.
 fn parse_stringtable(data: &[u8]) -> Vec<&str> {
     MessageIter::new(data)
         .tag(1)
-        .map(|s| unsafe { from_utf8_unchecked(s) })
+        .map(|s| from_utf8(s).unwrap_or_default())
         .collect()
 }
 
@@ -94,54 +96,55 @@ impl<'a> Iterator for PrimitivesIterator<'a> {
     type Item = Primitive<'a>;
 
     fn next(&mut self) -> Option<Primitive<'a>> {
-        // Try to yield a Primitive::Node from dense_nodes.
-        if let Some(dense_nodes) = &mut self.dense_nodes {
-            if let Some(node) = dense_nodes.next() {
-                return Some(Primitive::Node(node));
-            }
-            self.dense_nodes = None; // iterator exhausted
-        }
-
-        // Try to yield a Primitive from the current primitive_group.
-        if let Some(group) = &mut self.primitive_group {
-            for m in group.by_ref() {
-                match m.tag {
-                    // node
-                    1 => {
-                        let node = Node::parse(self.primitive_block, *m.value);
-                        return Some(Primitive::Node(node));
-                    }
-
-                    // dense_nodes
-                    2 => {
-                        self.dense_nodes = DenseNodesParser::new(self.primitive_block, *m.value);
-                        return self.next(); // start parsing dense_nodes
-                    }
-
-                    // way
-                    3 => {
-                        let way = Way::parse(self.primitive_block, *m.value);
-                        return Some(Primitive::Way(way));
-                    }
-
-                    // relation
-                    4 => {
-                        let relation = Relation::parse(self.primitive_block, *m.value);
-                        return Some(Primitive::Relation(relation));
-                    }
-
-                    _ => continue,
+        loop {
+            // Try to yield a Primitive::Node from dense_nodes.
+            if let Some(dense_nodes) = &mut self.dense_nodes {
+                if let Some(node) = dense_nodes.next() {
+                    return Some(Primitive::Node(node));
                 }
+                self.dense_nodes = None; // iterator exhausted
             }
-            self.primitive_group = None; // iterator exhausted
-        }
 
-        // Try to yield something from the next primitive group.
-        if let Some(group) = self.primitive_groups.next() {
-            self.primitive_group = Some(MessageIter::from(group));
-            return self.next(); // start parsing primitive_group
-        }
+            // Try to yield a Primitive from the current primitive_group.
+            if let Some(group) = &mut self.primitive_group {
+                for m in group.by_ref() {
+                    match m.tag {
+                        // node
+                        1 => {
+                            let node = Node::parse(self.primitive_block, *m.value);
+                            return Some(Primitive::Node(node));
+                        }
 
-        None
+                        // dense_nodes
+                        2 => {
+                            self.dense_nodes =
+                                Some(DenseNodesParser::new(self.primitive_block, *m.value));
+                            break; // start parsing dense_nodes
+                        }
+
+                        // way
+                        3 => {
+                            let way = Way::parse(self.primitive_block, *m.value);
+                            return Some(Primitive::Way(way));
+                        }
+
+                        // relation
+                        4 => {
+                            let relation = Relation::parse(self.primitive_block, *m.value);
+                            return Some(Primitive::Relation(relation));
+                        }
+
+                        _ => continue,
+                    }
+                }
+                if self.dense_nodes.is_some() {
+                    continue;
+                }
+                self.primitive_group = None; // iterator exhausted
+            }
+
+            // Try to yield something from the next primitive group.
+            self.primitive_group = Some(MessageIter::from(self.primitive_groups.next()?));
+        }
     }
 }

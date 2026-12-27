@@ -11,31 +11,31 @@ pub struct DenseInfoParser<'a> {
     visibles: Option<PackedIter<'a, PackedVarint, u32>>,
 }
 
-macro_rules! some {
-    ($e: expr) => {
-        match $e {
-            Some(x) => x,
-            None => return None,
-        }
-    };
-}
-
 impl<'a> DenseInfoParser<'a> {
     pub fn new(primitive_block: &'a PrimitiveBlock<'a>, data: &'a [u8]) -> Option<Self> {
-        let iter = MessageIter::new(data);
+        let (mut versions, mut timestamps, mut changesets) = (None, None, None);
+        let (mut uids, mut user_sids, mut visibles) = (None, None, None);
+        for m in MessageIter::new(data) {
+            let field = match m.tag {
+                1 => &mut versions,
+                2 => &mut timestamps,
+                3 => &mut changesets,
+                4 => &mut uids,
+                5 => &mut user_sids,
+                6 => &mut visibles,
+                _ => continue,
+            };
+            field.get_or_insert(m.value);
+        }
 
         Some(DenseInfoParser {
             primitive_block,
-            versions: some!(iter.clone().tag::<ParseValue<'a>>(1).nth(0)).packed_varints(),
-            timestamps: DeltaEncodedIter::new(some!(iter.clone().tag::<ParseValue<'a>>(2).nth(0))),
-            changesets: DeltaEncodedIter::new(some!(iter.clone().tag::<ParseValue<'a>>(3).nth(0))),
-            uids: DeltaEncodedIter::new(some!(iter.clone().tag::<ParseValue<'a>>(4).nth(0))),
-            user_sids: DeltaEncodedIter::new(some!(iter.clone().tag::<ParseValue<'a>>(5).nth(0))),
-            visibles: iter
-                .clone()
-                .tag::<ParseValue<'a>>(6)
-                .nth(0)
-                .map(|value| value.packed_varints()),
+            versions: versions?.packed_varints(),
+            timestamps: DeltaEncodedIter::new(timestamps?),
+            changesets: DeltaEncodedIter::new(changesets?),
+            uids: DeltaEncodedIter::new(uids?),
+            user_sids: DeltaEncodedIter::new(user_sids?),
+            visibles: visibles.map(|value| value.packed_varints()),
         })
     }
 }
@@ -55,7 +55,8 @@ impl<'a> Iterator for DenseInfoParser<'a> {
             user: self
                 .user_sids
                 .next()
-                .map(|user_sid| self.primitive_block.stringtable[user_sid as usize]),
+                .and_then(|user_sid| self.primitive_block.stringtable.get(user_sid as usize))
+                .copied(),
             visible: self
                 .visibles
                 .as_mut()

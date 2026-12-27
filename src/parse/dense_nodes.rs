@@ -1,7 +1,4 @@
-use crate::{
-    Node, PrimitiveBlock, delimited::DelimitedIter, delta::DeltaEncodedIter,
-    dense_info::DenseInfoParser,
-};
+use crate::{Node, PrimitiveBlock, delta::DeltaEncodedIter, dense_info::DenseInfoParser};
 use protobuf_iter::*;
 
 pub struct DenseNodesParser<'a> {
@@ -10,25 +7,42 @@ pub struct DenseNodesParser<'a> {
     lats: DeltaEncodedIter<'a, PackedVarint, i64>,
     lons: DeltaEncodedIter<'a, PackedVarint, i64>,
     infos: Option<DenseInfoParser<'a>>,
-    keys_vals: DelimitedIter<'a, PackedVarint, u32>,
+    /// Indexes in the stringtable of the key and the value of each tag,
+    /// with a 0 after the tags of each node. Empty when no node has tags.
+    keys_vals: PackedIter<'a, PackedVarint, u32>,
 }
 
 impl<'a> DenseNodesParser<'a> {
-    pub fn new(primitive_block: &'a PrimitiveBlock<'a>, data: &'a [u8]) -> Option<Self> {
-        let iter = MessageIter::new(data);
+    pub fn new(primitive_block: &'a PrimitiveBlock<'a>, data: &'a [u8]) -> Self {
+        Self::parse(primitive_block, data, true)
+    }
 
-        Some(DenseNodesParser {
+    /// Like [`DenseNodesParser::new`], but the nodes have no `info`:
+    /// skipping it is faster for callers that do not read it.
+    pub fn without_info(primitive_block: &'a PrimitiveBlock<'a>, data: &'a [u8]) -> Self {
+        Self::parse(primitive_block, data, false)
+    }
+
+    fn parse(primitive_block: &'a PrimitiveBlock<'a>, data: &'a [u8], with_info: bool) -> Self {
+        let mut parser = DenseNodesParser {
             primitive_block,
-            ids: DeltaEncodedIter::new(iter.clone().tag::<ParseValue<'a>>(1).nth(0)?),
-            lats: DeltaEncodedIter::new(iter.clone().tag::<ParseValue<'a>>(8).nth(0)?),
-            lons: DeltaEncodedIter::new(iter.clone().tag::<ParseValue<'a>>(9).nth(0)?),
-            infos: iter
-                .clone()
-                .tag::<ParseValue<'a>>(5)
-                .nth(0)
-                .and_then(|value| DenseInfoParser::new(primitive_block, *value)),
-            keys_vals: DelimitedIter::new(iter.clone().tag::<ParseValue<'a>>(10).nth(0)?),
-        })
+            ids: DeltaEncodedIter::new(ParseValue::LengthDelimited(&[])),
+            lats: DeltaEncodedIter::new(ParseValue::LengthDelimited(&[])),
+            lons: DeltaEncodedIter::new(ParseValue::LengthDelimited(&[])),
+            infos: None,
+            keys_vals: PackedIter::new(&[]),
+        };
+        for m in MessageIter::new(data) {
+            match m.tag {
+                1 => parser.ids = DeltaEncodedIter::new(m.value),
+                5 if with_info => parser.infos = DenseInfoParser::new(primitive_block, *m.value),
+                8 => parser.lats = DeltaEncodedIter::new(m.value),
+                9 => parser.lons = DeltaEncodedIter::new(m.value),
+                10 => parser.keys_vals = PackedIter::new(*m.value),
+                _ => (),
+            }
+        }
+        parser
     }
 }
 
@@ -36,21 +50,28 @@ impl<'a> Iterator for DenseNodesParser<'a> {
     type Item = Node<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut keys_vals = self.keys_vals.next()?.into_iter();
-        let tag_hint = keys_vals.size_hint().1.unwrap_or(keys_vals.size_hint().0);
-        let mut tags = Vec::with_capacity(tag_hint);
-        while let (Some(k), Some(v)) = (keys_vals.next(), keys_vals.next()) {
-            let key = self.primitive_block.stringtable[k as usize];
-            let val = self.primitive_block.stringtable[v as usize];
-            tags.push((key, val));
+        let id = self.ids.next()? as u64;
+        let lat = self.primitive_block.convert_lat(self.lats.next()?);
+        let lon = self.primitive_block.convert_lon(self.lons.next()?);
+
+        let stringtable = &self.primitive_block.stringtable;
+        let mut tags = Vec::new();
+        while let Some(k) = self.keys_vals.next().filter(|k| *k != 0) {
+            let v = self.keys_vals.next().unwrap_or(0);
+            // a tag that points out of the stringtable is dropped
+            if let (Some(key), Some(val)) =
+                (stringtable.get(k as usize), stringtable.get(v as usize))
+            {
+                tags.push((*key, *val));
+            }
         }
 
         let info = self.infos.as_mut().and_then(|infos| infos.next());
 
         Some(Node {
-            id: self.ids.next()? as u64,
-            lat: self.primitive_block.convert_lat(self.lats.next()?),
-            lon: self.primitive_block.convert_lon(self.lons.next()?),
+            id,
+            lat,
+            lon,
             info,
             tags,
         })

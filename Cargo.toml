@@ -1,6 +1,6 @@
 [package]
 name = "osm_pbf_iter"
-version = "0.2.3"
+version = "0.3.0"
 authors = ["Astro <astro@spaceboyz.net>", "Sascha Brawer <sascha@brawer.ch>"]
 license = "MIT"
 description = "Parse OpenStreetMap .pbf dumps while trying to avoid copying"
@@ -15,7 +15,7 @@ opt-level = 3
 
 [dependencies]
 libdeflater = "1"
-protobuf_iter = ">= 0.1.2"
+protobuf_iter = { git = "https://github.com/cualbondi/rust-protobuf-iter", rev = "bc99f72bf2463d886cc1056dd4aa54c0f652ab0e" }
 
 [dev-dependencies]
 chrono = { version = "0.4.43", default-features = false, features = ["alloc"] }
