@@ -40,13 +40,13 @@ impl<'a> Info<'a> {
                 1 => info.version = Some(m.value.into()),
                 2 => {
                     let timestamp: u64 = m.value.into();
-                    info.timestamp = Some(date_granularity * timestamp);
+                    info.timestamp = Some(date_granularity.wrapping_mul(timestamp));
                 }
                 3 => info.changeset = Some(m.value.into()),
                 4 => info.uid = Some(m.value.into()),
                 5 => {
                     let user_sid: u32 = m.value.into();
-                    info.user = Some(stringtable[user_sid as usize]);
+                    info.user = stringtable.get(user_sid as usize).copied();
                 }
                 6 => {
                     let visible: u32 = m.value.into();
