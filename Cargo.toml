@@ -15,7 +15,7 @@ opt-level = 3
 
 [dependencies]
 libdeflater = "1"
-protobuf_iter = { git = "https://github.com/cualbondi/rust-protobuf-iter", rev = "bc99f72bf2463d886cc1056dd4aa54c0f652ab0e" }
+protobuf_iter = { git = "https://github.com/cualbondi/rust-protobuf-iter", rev = "1713a92fce5f395498bad3bc5fc791eba9bc3dde" }
 
 [dev-dependencies]
 chrono = { version = "0.4.43", default-features = false, features = ["alloc"] }
