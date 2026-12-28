@@ -49,6 +49,7 @@ impl<'a> DenseNodesParser<'a> {
 impl<'a> Iterator for DenseNodesParser<'a> {
     type Item = Node<'a>;
 
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let id = self.ids.next()? as u64;
         let lat = self.primitive_block.convert_lat(self.lats.next()?);
